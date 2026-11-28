@@ -210,7 +210,7 @@ class QwenImage21RopeFuseTransformerHook:
     def pre_forward(self, module: QwenImage21Transformer2DModel, input_args: tuple):
         """
         Pre-forward hook method.
-        Add a newly created `RopeFuseAttentionHook` object to all the attention submodules in the `QwenImage21Transformer2DModel` model.
+        Add a newly created `QwenImage21RopeFuseAttentionHook` object to all the attention submodules in the `QwenImage21Transformer2DModel` model.
         """
         self.attn_hook = QwenImage21RopeFuseAttentionHook()
         for _, transformer_block in enumerate(module.transformer_blocks):
