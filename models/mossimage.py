@@ -8,21 +8,22 @@ The injected transformer model is `comfy.ldm.moss_image.model.MOSSImage` in Comf
 
 import torch
 import torch.nn as nn
+from comfy.ldm.modules.attention import AttentionTensorContainer, optimized_attention
 from comfy.ldm.moss_image.model import (
-    MOSSImage,
     Block,
-    TextEmbedder,
+    MOSSImage,
     TextBlock,
-    situ,
+    TextEmbedder,
     gated_residual,
     modulated_rms_norm,
+    situ,
 )
-from comfy.ldm.modules.attention import AttentionTensorContainer, optimized_attention
-from .zimage import fuse_to_svdquant_linear, add_comfy_cast_weights_attr, fused_qkv_norm_rotary
 
 from nunchaku.models.linear import SVDQW4A4Linear
-from nunchaku.models.mossimage import MOSSImageW4A4OProject, MOSSImageW4A4FFNUpGateProject
+from nunchaku.models.mossimage import MOSSImageW4A4FFNUpGateProject, MOSSImageW4A4OProject
 from nunchaku.utils import pad_tensor
+
+from .zimage import add_comfy_cast_weights_attr, fuse_to_svdquant_linear, fused_qkv_norm_rotary
 
 
 class NunchakuMOSSImageTextBlock(nn.Module):
@@ -43,23 +44,22 @@ class NunchakuMOSSImageTextBlock(nn.Module):
         add_comfy_cast_weights_attr(self.ffn_down, orig_block.ffn_down)
 
     def forward(self, x, pe, transformer_options={}, **kwargs):
-        assert 'packed_pe' in kwargs
+        assert "packed_pe" in kwargs
         q, k, v = fused_qkv_norm_rotary(
             self.norm1(x),
             self.qkv,
             self.q_norm.weight,
             self.k_norm.weight,
-            kwargs['packed_pe'],
+            kwargs["packed_pe"],
             rope_mode=1,
         ).chunk(3, dim=-1)
-        q, k, v = AttentionTensorContainer(q.flatten(2)), AttentionTensorContainer(k.flatten(2)), AttentionTensorContainer(v)        
+        q, k, v = (
+            AttentionTensorContainer(q.flatten(2)),
+            AttentionTensorContainer(k.flatten(2)),
+            AttentionTensorContainer(v),
+        )
         out = optimized_attention(
-            q,
-            k,
-            v,
-            self.num_heads,
-            transformer_options=transformer_options,
-            preferred_attention=self.comfy_attention
+            q, k, v, self.num_heads, transformer_options=transformer_options, preferred_attention=self.comfy_attention
         )
         x = x + self.proj(out)
         y = self.norm2(x)
@@ -83,12 +83,14 @@ class NunchakuMOSSImageBlock(nn.Module):
         self.norm2 = orig_block.norm2
         self.q_norm = orig_block.q_norm
         self.k_norm = orig_block.k_norm
-        self.proj = nn.ModuleDict({
-            "qkv": SVDQW4A4Linear.from_linear(orig_block.proj["qkv"], **kwargs),
-            "o": MOSSImageW4A4OProject.from_linear(orig_block.proj["o"], **kwargs),
-            "ffn_up_gate": MOSSImageW4A4FFNUpGateProject.from_linear(orig_block.proj["ffn_up_gate"], **kwargs),
-            "ffn_down": SVDQW4A4Linear.from_linear(orig_block.proj["ffn_down"], **kwargs)
-        })
+        self.proj = nn.ModuleDict(
+            {
+                "qkv": SVDQW4A4Linear.from_linear(orig_block.proj["qkv"], **kwargs),
+                "o": MOSSImageW4A4OProject.from_linear(orig_block.proj["o"], **kwargs),
+                "ffn_up_gate": MOSSImageW4A4FFNUpGateProject.from_linear(orig_block.proj["ffn_up_gate"], **kwargs),
+                "ffn_down": SVDQW4A4Linear.from_linear(orig_block.proj["ffn_down"], **kwargs),
+            }
+        )
 
         add_comfy_cast_weights_attr(self.proj["qkv"], orig_block.proj["qkv"])
         add_comfy_cast_weights_attr(self.proj["o"], orig_block.proj["o"])
@@ -96,22 +98,28 @@ class NunchakuMOSSImageBlock(nn.Module):
         add_comfy_cast_weights_attr(self.proj["ffn_down"], orig_block.proj["ffn_down"])
 
     def forward(self, x, mod, pe, transformer_options={}, **kwargs):
-        shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = mod # shape of all these tensors: [batch, 1, 3072]
+        shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = mod  # shape of all these tensors: [batch, 1, 3072]
         y = modulated_rms_norm(x, self.norm1, scale_a, shift_a)
-        assert 'packed_pe' in kwargs
+        assert "packed_pe" in kwargs
         q, k, v = fused_qkv_norm_rotary(
             y,
             self.proj["qkv"],
             self.q_norm.weight,
             self.k_norm.weight,
-            kwargs['packed_pe'],
+            kwargs["packed_pe"],
             rope_mode=1,
         ).chunk(3, dim=-1)
-        q, k, v = AttentionTensorContainer(q.flatten(2)), AttentionTensorContainer(k.flatten(2)), AttentionTensorContainer(v)
-        out = optimized_attention(q, k, v, self.num_heads, transformer_options=transformer_options, preferred_attention=self.comfy_attention)
-        x = self.proj["o"](out, residual=x, gate=gate_a[0]) # fuse `o_proj` with `gated_residual`
+        q, k, v = (
+            AttentionTensorContainer(q.flatten(2)),
+            AttentionTensorContainer(k.flatten(2)),
+            AttentionTensorContainer(v),
+        )
+        out = optimized_attention(
+            q, k, v, self.num_heads, transformer_options=transformer_options, preferred_attention=self.comfy_attention
+        )
+        x = self.proj["o"](out, residual=x, gate=gate_a[0])  # fuse `o_proj` with `gated_residual`
         y = modulated_rms_norm(x, self.norm2, scale_f, shift_f)
-        return gated_residual(x, self.proj["ffn_down"](self.proj["ffn_up_gate"](y)), gate_f) # fused situ
+        return gated_residual(x, self.proj["ffn_down"](self.proj["ffn_up_gate"](y)), gate_f)  # fused situ
 
 
 def _patch_transformer_block(transformer: MOSSImage, **kwargs):
@@ -129,7 +137,9 @@ class MOSSImageRopeFuseBlockHook:
         self.packed_pe_cache = {}
         self.hook_handles = []
 
-    def pre_forward(self, module: NunchakuMOSSImageTextBlock | NunchakuMOSSImageBlock, input_args: tuple, input_kwargs: dict):
+    def pre_forward(
+        self, module: NunchakuMOSSImageTextBlock | NunchakuMOSSImageBlock, input_args: tuple, input_kwargs: dict
+    ):
         """
         Pre-forward hook method.
         Create a `packed_pe` tensor that is aligned with the input format of `fused_qkv_norm_rottary` method
@@ -148,10 +158,10 @@ class MOSSImageRopeFuseBlockHook:
             pe = pe.expand(x.shape[0], *pe.shape[1:]).flatten(0, 1).unsqueeze(0)  # [1, b*s, 64, 2, 2]
             sine = pe[..., 1, 0]
             cosine = pe[..., 0, 0]
-            pe = torch.cat([sine, cosine], dim=-1) # half-split layout
+            pe = torch.cat([sine, cosine], dim=-1)  # half-split layout
             packed_pe = pad_tensor(pe.contiguous(), 256, 1)
             self.packed_pe_cache[cache_key] = packed_pe
-        input_kwargs['packed_pe'] = packed_pe
+        input_kwargs["packed_pe"] = packed_pe
         return input_args, input_kwargs
 
     def hook(self, module: NunchakuMOSSImageTextBlock | NunchakuMOSSImageBlock):

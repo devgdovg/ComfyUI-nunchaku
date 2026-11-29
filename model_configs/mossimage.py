@@ -23,14 +23,13 @@ class NunchakuMOSSImage(MOSSImageModelConfig):
 
     _DIT_CONFIG_ = {
         # This dict is the same as the result of execution of `comfy.model_detection#detect_unet_config` method for MOSS-Image
-        'image_model': 'moss_image',
-        'dim': 3072,
-        'ffn_dim': 8192,
-        'num_heads': 24,
-        'num_layers': 42,
-        'fused_qkv': True
+        "image_model": "moss_image",
+        "dim": 3072,
+        "ffn_dim": 8192,
+        "num_heads": 24,
+        "num_layers": 42,
+        "fused_qkv": True,
     }
-
 
     def __init__(self, rank: int = 32, precision: str = "int4"):
         super().__init__(unet_config=self._DIT_CONFIG_)

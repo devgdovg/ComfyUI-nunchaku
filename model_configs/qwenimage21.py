@@ -23,17 +23,16 @@ class NunchakuQwenImage21(QwenImage21ModelConfig):
 
     _DIT_CONFIG_ = {
         # This dict is the same as the result of execution of `comfy.model_detection#detect_unet_config` method for Qwen-Image-2.1
-        'image_model': 'qwen_image21',
-        'in_channels': 64,
-        'out_channels': 64,
-        'num_layers': 32,
-        'attention_head_dim': 128,
-        'num_attention_heads': 32,
-        'context_in_dim': 4096,
-        'mlp_ratio': 3,
-        'fused_mlp': True
+        "image_model": "qwen_image21",
+        "in_channels": 64,
+        "out_channels": 64,
+        "num_layers": 32,
+        "attention_head_dim": 128,
+        "num_attention_heads": 32,
+        "context_in_dim": 4096,
+        "mlp_ratio": 3,
+        "fused_mlp": True,
     }
-    
 
     def __init__(self, rank: int = 32, precision: str = "int4"):
         super().__init__(unet_config=self._DIT_CONFIG_)
