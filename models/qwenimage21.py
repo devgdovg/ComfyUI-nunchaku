@@ -8,20 +8,24 @@ The injected transformer model is `comfy.ldm.qwen_image21.model.QwenImage21Trans
 
 from typing import List
 
+import comfy.model_management
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-import comfy.model_management
-from comfy.ldm.qwen_image21.model import QwenImage21Transformer2DModel, QwenImage21TransformerBlock, SwiGLUFeedForward, Attention
 from comfy.ldm.flux.math import apply_rope1
 from comfy.ldm.modules.attention import AttentionTensorContainer
-
-from .zimage import fused_qkv_norm_rotary
+from comfy.ldm.qwen_image21.model import (
+    Attention,
+    QwenImage21Transformer2DModel,
+    QwenImage21TransformerBlock,
+    SwiGLUFeedForward,
+)
 
 from nunchaku.models.embeddings import pack_rotemb
 from nunchaku.models.linear import SVDQW4A4Linear
 from nunchaku.utils import pad_tensor
+
+from .zimage import fused_qkv_norm_rotary
 
 
 def add_comfy_cast_weights_attr(svdq_linear: SVDQW4A4Linear, comfy_linear: nn.Linear):
@@ -55,9 +59,9 @@ def concat_to_svdq_linear(qkv_linears: list[nn.Linear], **kwargs) -> SVDQW4A4Lin
     SVDQW4A4Linear:
         The fused module.
     """
-    assert len(qkv_linears) == 3 and all([l is not None for l in qkv_linears])
-    assert all([l.in_features == qkv_linears[0].in_features for l in qkv_linears])
-    assert all([l.bias is None for l in qkv_linears])
+    assert len(qkv_linears) == 3 and all([lin is not None for lin in qkv_linears])
+    assert all([lin.in_features == qkv_linears[0].in_features for lin in qkv_linears])
+    assert all([lin.bias is None for lin in qkv_linears])
     if "torch_dtype" in kwargs:
         torch_dtype = kwargs.pop("torch_dtype")
     elif qkv_linears[0].weight is not None:
@@ -67,7 +71,7 @@ def concat_to_svdq_linear(qkv_linears: list[nn.Linear], **kwargs) -> SVDQW4A4Lin
     device = None if qkv_linears[0].weight is None else qkv_linears[0].weight.device
     svdq_linear = SVDQW4A4Linear(
         qkv_linears[0].in_features,
-        sum([l.out_features for l in qkv_linears]),
+        sum([lin.out_features for lin in qkv_linears]),
         bias=False,
         torch_dtype=torch_dtype,
         device=device,
@@ -95,10 +99,10 @@ class ComfyNunchakuQwenImage21Attention(Attention):
     def forward(self, x, pe, attn_fn, prefix_len, transformer_options={}, **kwargs):
         """
         Adapted from comfy.ldm.qwen_image21.model.Attention#forward
-        
+
         Optimized with fused and quantized qkv projection, q_norm, k_norm and RoPE.
         """
-        
+
         # (B, N, H, D) throughout: no transposes, the rope table is laid out to match
         B, N, _ = x.shape
         patches = transformer_options.get("patches", {}).get("attn1_patch", [])
@@ -108,7 +112,7 @@ class ComfyNunchakuQwenImage21Attention(Attention):
             q = q.view(B, N, self.heads, -1)
             k = k.view(B, N, self.heads, -1)
             v = v.view(B, N, self.heads, -1)
-            
+
             q, k = self.norm_q(q), self.norm_k(k)
             if patches:
                 # patches see the Qwen-Image convention: (B, H, N, D) before rope, rope table (1, 1, N, ...), target image rows in img_slice
@@ -117,7 +121,12 @@ class ComfyNunchakuQwenImage21Attention(Attention):
                 for p in patches:
                     out = p(q, k, v, pe=pe, attn_mask=None, extra_options=extra_options)
                     q, k, v, pe = out.get("q", q), out.get("k", k), out.get("v", v), out.get("pe", pe)
-                q, k, v, pe = q.transpose(1, 2).contiguous(), k.transpose(1, 2).contiguous(), v.transpose(1, 2).contiguous(), pe.transpose(1, 2).contiguous()
+                q, k, v, pe = (
+                    q.transpose(1, 2).contiguous(),
+                    k.transpose(1, 2).contiguous(),
+                    v.transpose(1, 2).contiguous(),
+                    pe.transpose(1, 2).contiguous(),
+                )
             q = apply_rope1(q, pe)
             k = apply_rope1(k, pe)
         else:
@@ -127,7 +136,7 @@ class ComfyNunchakuQwenImage21Attention(Attention):
                 self.to_qkv,
                 self.norm_q.weight,
                 self.norm_k.weight,
-                kwargs['packed_pe'],
+                kwargs["packed_pe"],
             )
             q, k, v = qkv.chunk(3, dim=-1)
             q = q.view(B, N, self.heads, -1)
@@ -146,14 +155,14 @@ class ComfyNunchakuQwenImage21FeedForward(nn.Module):
         super().__init__()
         self.gate_up = SVDQW4A4Linear.from_linear(orig_ff.gate_up, **kwargs)
         add_comfy_cast_weights_attr(self.gate_up, orig_ff.gate_up)
-        self.out = SVDQW4A4Linear.from_linear(orig_ff.out, **kwargs) 
+        self.out = SVDQW4A4Linear.from_linear(orig_ff.out, **kwargs)
         add_comfy_cast_weights_attr(self.out, orig_ff.out)
 
     def forward(self, x: torch.Tensor):
         x = self.gate_up(x)
-        hidden_states, gate = x.chunk(2, dim=-1)        
+        hidden_states, gate = x.chunk(2, dim=-1)
         return self.out(hidden_states * F.silu(gate))
-    
+
 
 class QwenImage21RopeFuseAttentionHook:
     """
@@ -186,7 +195,7 @@ class QwenImage21RopeFuseAttentionHook:
             freqs_cis = freqs_cis.unsqueeze(0)  # [1, b*s, 64, 1, 2]
             packed_freqs_cis = pack_rotemb(pad_tensor(freqs_cis, 256, 1))
             self.packed_freqs_cis_cache[cache_key] = packed_freqs_cis
-        input_kwargs['packed_pe'] = packed_freqs_cis
+        input_kwargs["packed_pe"] = packed_freqs_cis
         return input_args, input_kwargs
 
     def hook(self, module: ComfyNunchakuQwenImage21Attention):
@@ -210,7 +219,7 @@ class QwenImage21RopeFuseTransformerHook:
     def pre_forward(self, module: QwenImage21Transformer2DModel, input_args: tuple):
         """
         Pre-forward hook method.
-        Add a newly created `RopeFuseAttentionHook` object to all the attention submodules in the `QwenImage21Transformer2DModel` model.
+        Add a newly created `QwenImage21RopeFuseAttentionHook` object to all the attention submodules in the `QwenImage21Transformer2DModel` model.
         """
         self.attn_hook = QwenImage21RopeFuseAttentionHook()
         for _, transformer_block in enumerate(module.transformer_blocks):

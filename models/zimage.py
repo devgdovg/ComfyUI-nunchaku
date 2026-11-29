@@ -84,6 +84,7 @@ def fused_qkv_norm_rotary(
     q_norm_weight: nn.Parameter,
     k_norm_weight: nn.Parameter,
     freqs_cis: torch.Tensor,
+    rope_mode: int = 0,
 ):
     """
     Fused quantized QKV projection with RMSNorm and rotary embeddings.
@@ -118,6 +119,7 @@ def fused_qkv_norm_rotary(
         norm_q=q_norm_weight if q_norm_weight is not None else None,
         norm_k=k_norm_weight if k_norm_weight is not None else None,
         rotary_emb=freqs_cis,
+        rope_mode=rope_mode,
     )
     output = output.view(batch_size, seq_len, -1)
     return output

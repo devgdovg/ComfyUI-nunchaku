@@ -155,6 +155,13 @@ except ImportError:
     logger.exception("Nodes `NunchakuQwenImage21DiTLoader` import failed:")
 
 try:
+    from .nodes.models.mossimage import NunchakuMOSSImageDiTLoader
+
+    NODE_CLASS_MAPPINGS["NunchakuMOSSImageDiTLoader"] = NunchakuMOSSImageDiTLoader
+except ImportError:
+    logger.exception("Nodes `NunchakuMOSSImageDiTLoader` import failed:")
+
+try:
     from .nodes.tools.merge_safetensors import NunchakuModelMerger
 
     NODE_CLASS_MAPPINGS["NunchakuModelMerger"] = NunchakuModelMerger
